@@ -2,7 +2,7 @@
 // @name         Rumble: Enhanced
 // @namespace    http://tampermonkey.net/
 // @version      1.0
-// @description  Fade or hide watched videos. Hide shorts. Enforce highest resolution on videos (Panel hidden on video pages).
+// @description  Fade or hide watched videos. Hide shorts on channel pages. Enforce highest resolution on videos (Panel hidden on video pages).
 // @author       madsession
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=rumble.com
 // @match        https://rumble.com/*
@@ -24,6 +24,20 @@
     // --- Create Floating Control Panel (Only on non-video pages like home, feeds, channels) ---
     let watchedModeCheckbox = null;
     let hideShortsCheckbox = null;
+
+    function syncWatchedCheckbox(mode) {
+        if (!watchedModeCheckbox) return;
+        if (mode === 'fade') {
+            watchedModeCheckbox.checked = true;
+            watchedModeCheckbox.indeterminate = false;
+        } else if (mode === 'hide') {
+            watchedModeCheckbox.checked = true;
+            watchedModeCheckbox.indeterminate = true;
+        } else {
+            watchedModeCheckbox.checked = false;
+            watchedModeCheckbox.indeterminate = false;
+        }
+    }
 
     if (!isVideoPage) {
         const panel = document.createElement('div');
@@ -62,40 +76,76 @@
         const savedWatchedMode = GM_getValue(WATCHED_MODE_KEY, 'off');
         const savedHideShorts = GM_getValue(HIDE_SHORTS_KEY, false);
 
-        watchedModeCheckbox.checked = savedWatchedMode !== 'off';
         hideShortsCheckbox.checked = Boolean(savedHideShorts);
-
-        if (savedWatchedMode === 'fade') {
-            watchedModeCheckbox.checked = true;
-            watchedModeCheckbox.indeterminate = false;
-        } else if (savedWatchedMode === 'hide') {
-            watchedModeCheckbox.checked = true;
-            watchedModeCheckbox.indeterminate = true;
-        }
+        syncWatchedCheckbox(savedWatchedMode);
 
         // --- Event Listeners for Toggles ---
         watchedModeCheckbox.addEventListener('change', () => {
             let currentMode = GM_getValue(WATCHED_MODE_KEY, 'off');
+            let nextMode = 'off';
 
             if (currentMode === 'off') {
-                GM_setValue(WATCHED_MODE_KEY, 'fade');
-                watchedModeCheckbox.checked = true;
-                watchedModeCheckbox.indeterminate = false;
+                nextMode = 'fade';
             } else if (currentMode === 'fade') {
-                GM_setValue(WATCHED_MODE_KEY, 'hide');
-                watchedModeCheckbox.checked = true;
-                watchedModeCheckbox.indeterminate = true;
+                nextMode = 'hide';
             } else {
-                GM_setValue(WATCHED_MODE_KEY, 'off');
-                watchedModeCheckbox.checked = false;
-                watchedModeCheckbox.indeterminate = false;
+                nextMode = 'off';
             }
+
+            GM_setValue(WATCHED_MODE_KEY, nextMode);
+            syncWatchedCheckbox(nextMode);
             processRumblePage();
         });
 
         hideShortsCheckbox.addEventListener('change', (e) => {
             GM_setValue(HIDE_SHORTS_KEY, e.target.checked);
             processRumblePage();
+        });
+    }
+
+    function isWatchedCard(card) {
+        if (
+            card.hasAttribute('watch-progress') ||
+            card.hasAttribute('data-watch-progress') ||
+            card.querySelector('[watch-progress], [data-watch-progress]')
+        ) {
+            return true;
+        }
+
+        // Fallback: check progress bar / watched badge / "Watched" label inside card
+        const progressEl = card.querySelector(
+            '[class*="progress"], [class*="watched"], [aria-label*="watched" i]'
+        );
+        if (progressEl) {
+            const styleWidth = parseFloat(progressEl.style?.width);
+            const ariaVal = parseFloat(progressEl.getAttribute?.('aria-valuenow'));
+            const text = (progressEl.textContent || '').trim().toLowerCase();
+            if (
+                (!Number.isNaN(styleWidth) && styleWidth > 0) ||
+                (!Number.isNaN(ariaVal) && ariaVal > 0) ||
+                /\bwatched\b/.test(text)
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    function getVideoCards() {
+        const rawCards = Array.from(
+            document.querySelectorAll('rum-card-video, .videostream, rum-video-thumbnail')
+        );
+
+        // Deduplicate nested matches: if a container card is present, prefer the card over inner thumbnail
+        return rawCards.filter(el => {
+            if (el.tagName === 'RUM-VIDEO-THUMBNAIL') {
+                const parentCard = el.closest('rum-card-video, .videostream');
+                if (parentCard && rawCards.includes(parentCard)) {
+                    return false;
+                }
+            }
+            return true;
         });
     }
 
@@ -107,24 +157,25 @@
         const shouldHideShorts = GM_getValue(HIDE_SHORTS_KEY, false);
 
         // 1. Handle Watched Videos
-        const thumbnails = document.querySelectorAll('rum-video-thumbnail');
-        thumbnails.forEach(thumb => {
-            const hasWatched = thumb.hasAttribute('watch-progress') || thumb.querySelector('[watch-progress]');
+        const cards = getVideoCards();
+        cards.forEach(card => {
+            const hasWatched = isWatchedCard(card);
 
             if (hasWatched) {
                 if (watchedMode === 'fade') {
-                    thumb.style.display = '';
-                    thumb.style.opacity = '0.2';
-                    thumb.style.transition = 'opacity 0.3s ease';
+                    card.style.display = '';
+                    card.style.opacity = '0.2';
+                    card.style.transition = 'opacity 0.3s ease';
                 } else if (watchedMode === 'hide') {
-                    thumb.style.display = 'none';
+                    card.style.display = 'none';
+                    card.style.opacity = '';
                 } else {
-                    thumb.style.display = '';
-                    thumb.style.opacity = '1';
+                    card.style.display = '';
+                    card.style.opacity = '1';
                 }
             } else {
-                thumb.style.display = '';
-                thumb.style.opacity = '1';
+                card.style.display = '';
+                card.style.opacity = '1';
             }
         });
 
@@ -184,16 +235,7 @@
             if (remote) {
                 if (!isVideoPage && watchedModeCheckbox && hideShortsCheckbox) {
                     if (name === WATCHED_MODE_KEY) {
-                        if (newValue === 'fade') {
-                            watchedModeCheckbox.checked = true;
-                            watchedModeCheckbox.indeterminate = false;
-                        } else if (newValue === 'hide') {
-                            watchedModeCheckbox.checked = true;
-                            watchedModeCheckbox.indeterminate = true;
-                        } else {
-                            watchedModeCheckbox.checked = false;
-                            watchedModeCheckbox.indeterminate = false;
-                        }
+                        syncWatchedCheckbox(newValue);
                     } else if (name === HIDE_SHORTS_KEY) {
                         hideShortsCheckbox.checked = Boolean(newValue);
                     }
